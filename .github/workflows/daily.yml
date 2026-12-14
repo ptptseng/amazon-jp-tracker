@@ -1,0 +1,37 @@
+name: Daily Amazon JP Tracker
+
+on:
+  workflow_dispatch: # 允許你在網頁上按按鈕手動測試
+  schedule:
+    - cron: '15 8 * * *'
+      timezone: 'Asia/Tokyo'
+
+permissions:
+  contents: write
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install curl_cffi beautifulsoup4
+
+      - name: Run Amazon scraper
+        run: python scraper.py
+
+      - name: Save CSV to repository
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add data/
+          git commit -m "Update daily Amazon JP data" || exit 0
+          git push
