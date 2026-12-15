@@ -109,5 +109,81 @@ def parse_product(asin, html):
         for tr in soup.select("#tabular-buybox tr, .tabular-buybox-container tr, #desktop_qualifiedBuyBox tr"):
             row_txt = tr.get_text(" ", strip=True)
             if "販売元" in row_txt or "Sold by" in row_txt:
-                val = tr.select
- 
+                val = tr.select_one(".tabular-buybox-text") or tr.select("td")[-1]
+                if val:
+                    row["販売元"] = val.get_text(strip=True)
+                    break
+
+    if row["カート状態"] == "カートあり" and not row["販売元"]:
+        if "Amazon.co.jp が販売" in html or "この商品は、Amazon.co.jp が販売" in html:
+            row["販売元"] = "Amazon.co.jp"
+
+    bullets = []
+    for li in soup.select("#feature-bullets ul li span.a-list-item"):
+        txt = li.get_text(strip=True)
+        if txt and not txt.startswith("›"):
+            bullets.append(f"• {txt}")
+    row["商品仕様"] = "\n".join(bullets)
+
+    images = []
+    hi_res_matches = re.findall(r'"hiRes"\s*:\s*"(https://[^"]+)"', html)
+    for url in hi_res_matches:
+        if url not in images:
+            images.append(url)
+
+    if len(images) < 7:
+        large_matches = re.findall(r'"large"\s*:\s*"(https://[^"]+)"', html)
+        for url in large_matches:
+            if url not in images:
+                images.append(url)
+
+    if not images:
+        for img in soup.select("#altImages img, #imageBlock img"):
+            src = img.get("src", "") or img.get("data-old-hires", "")
+            if "images-amazon.com/images/I/" in src and "play-icon" not in src and "transparent-pixel" not in src:
+                clean_url = re.sub(r"\._.*?_\.", ".", src)
+                if clean_url not in images:
+                    images.append(clean_url)
+
+    for i in range(min(7, len(images))):
+        row[f"画像{i+1}"] = images[i]
+
+    return row
+
+def main():
+    if not os.path.exists("asins.txt"):
+        print("asins.txt が見つかりません")
+        return
+
+    with open("asins.txt", "r", encoding="utf-8") as f:
+        asins = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+
+    print(f"読み込んだASIN数: {len(asins)} 件")
+    os.makedirs("data", exist_ok=True)
+    today_str = datetime.now(JST).strftime("%Y-%m-%d")
+    output_file = f"data/amazon_jp_{today_str}.csv"
+
+    fieldnames = [
+        "取得日時", "ASIN", "取得ステータス", "商品名", "価格",
+        "カート状態", "販売元", "商品仕様",
+        "画像1", "画像2", "画像3", "画像4", "画像5", "画像6", "画像7"
+    ]
+
+    results = []
+    for idx, asin in enumerate(asins, 1):
+        print(f"[{idx}/{len(asins)}] {asin} を取得中 ...")
+        html = get_html(asin)
+        data = parse_product(asin, html)
+        results.append(data)
+        if idx < len(asins):
+            time.sleep(random.uniform(3.0, 7.0))
+
+    with open(output_file, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(results)
+
+    print(f"完了！ {output_file} に保存しました")
+
+if __name__ == "__main__":
+    main()
