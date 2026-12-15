@@ -10,7 +10,6 @@ from curl_cffi import requests
 JST = timezone(timedelta(hours=9))
 
 def create_jp_session():
-    """建立帶有日本東京(100-0001)配送地址與日圓設定的 Session"""
     session = requests.Session(impersonate="chrome124")
     session.headers.update({
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -21,7 +20,6 @@ def create_jp_session():
     session.cookies.set("i18n-prefs", "JPY", domain=".amazon.co.jp")
     session.cookies.set("lc-acbjp", "ja_JP", domain=".amazon.co.jp")
 
-    # 設定日本東京郵遞區號，避免美國 IP 被迫顯示海外第三方賣家
     try:
         home_resp = session.get("https://www.amazon.co.jp/?language=ja_JP", timeout=20)
         csrf_match = re.search(r'name="anti-csrftoken-a2z"\s+value="([^"]+)"', home_resp.text)
@@ -65,11 +63,9 @@ def get_html(session, asin):
 def extract_clean_price(container):
     if not container:
         return ""
-    # 排除刪除線價格（参考価格）與每單位換算價
     for bad in container.select('[data-a-strike="true"], .a-text-price, .a-size-mini'):
         bad.decompose()
 
-    # 優先抓取實際支付價格 (.priceToPay)
     pay_el = container.select_one(".priceToPay .a-offscreen") or container.select_one(".priceToPay")
     if pay_el:
         txt = pay_el.get_text(strip=True)
@@ -97,7 +93,7 @@ def parse_product(asin, html):
         "価格": "",
         "カート状態": "カートなし / 在庫切れ",
         "販売元": "",
-        "商品仕様": "",
+        "商品仕様1": "", "商品仕様2": "", "商品仕様3": "", "商品仕様4": "", "商品仕様5": "", "商品仕様6": "", "商品仕様7": "",
         "画像1": "", "画像2": "", "画像3": "", "画像4": "", "画像5": "", "画像6": "", "画像7": ""
     }
 
@@ -118,7 +114,7 @@ def parse_product(asin, html):
         row["取得ステータス"] = "ページ構造異常"
         return row
 
-    # 2. 価格（嚴格限制在主購買框 Buy Box 內）
+    # 2. 価格
     for sel in [
         "#corePriceDisplay_desktop_feature_div",
         "#corePrice_feature_div",
@@ -141,7 +137,7 @@ def parse_product(asin, html):
     if has_cart:
         row["カート状態"] = "カートあり"
 
-    # 4. 販売元（嚴格限定在主購買框 Buy Box 內查找，絕不抓下方其他賣家列表）
+    # 4. 販売元（結合カートあり狀態與 Buy Box 結構判定）
     buybox = (
         soup.select_one("#desktop_qualifiedBuyBox") or
         soup.select_one("#qualifiedBuybox") or
@@ -149,7 +145,7 @@ def parse_product(asin, html):
         soup.select_one("#rightCol")
     )
     if buybox:
-        # 方法 A：新版表格型 Buy Box (出荷元 / 販売元)
+        # 檢查新版表格型 Buy Box (offer-display-feature-text 或 tabular-buybox)
         for tr in buybox.select(".tabular-buybox-container tr, #tabular-buybox tr, tr"):
             row_txt = tr.get_text(" ", strip=True)
             if "販売元" in row_txt or "Sold by" in row_txt:
@@ -160,7 +156,16 @@ def parse_product(asin, html):
                         row["販売元"] = seller_name
                         break
 
-        # 方法 B：主購買框內的連結或文字
+        # 檢查新版 div 結構 (offer-display-feature-label / offer-display-feature-text)
+        if not row["販売元"]:
+            labels = buybox.select(".offer-display-feature-label")
+            texts = buybox.select(".offer-display-feature-text")
+            for lbl, txt in zip(labels, texts):
+                if "販売元" in lbl.get_text(strip=True):
+                    row["販売元"] = re.sub(r"\s+", " ", txt.get_text(strip=True))
+                    break
+
+        # 檢查傳統連結或文字
         if not row["販売元"]:
             seller_el = buybox.select_one("#sellerProfileTriggerId") or buybox.select_one("#merchant-info")
             if seller_el:
@@ -168,23 +173,23 @@ def parse_product(asin, html):
                 m_seller = re.search(r"販売元[:：]?\s*([^\s、。]+)", seller_txt)
                 row["販売元"] = m_seller.group(1) if m_seller else seller_txt
 
-        # 方法 C：若主購買框文字明確寫著 Amazon.co.jp が販売
-        if not row["販売元"]:
-            bb_text = buybox.get_text(" ", strip=True)
-            if "Amazon.co.jp が販売" in bb_text or "この商品は、Amazon.co.jp が販売" in bb_text:
-                row["販売元"] = "Amazon.co.jp"
-
     # 統一 Amazon.co.jp 名稱格式
     if row["販売元"] in ["Amazon", "Amazon.co.jp.", "アマゾンジャパン合同会社"]:
         row["販売元"] = "Amazon.co.jp"
 
-    # 5. 商品仕様 (Bullet Points)
+    # 若確認「カートあり」且沒有抓到任何第三方賣家，則判定為 Amazon.co.jp 自營
+    if row["カート状態"] == "カートあり" and not row["販売元"]:
+        row["販売元"] = "Amazon.co.jp"
+
+    # 5. 商品仕様（拆分成獨立的 1〜7 格）
     bullets = []
     for li in soup.select("#feature-bullets ul li span.a-list-item"):
-        txt = li.get_text(strip=True)
+        txt = re.sub(r"\s+", " ", li.get_text(strip=True))
         if txt and not txt.startswith("›"):
-            bullets.append(f"• {txt}")
-    row["商品仕様"] = "\n".join(bullets)
+            bullets.append(txt)
+
+    for i in range(min(7, len(bullets))):
+        row[f"商品仕様{i+1}"] = bullets[i]
 
     # 6. 画像1〜7
     images = []
@@ -227,7 +232,8 @@ def main():
 
     fieldnames = [
         "取得日時", "ASIN", "取得ステータス", "商品名", "価格",
-        "カート状態", "販売元", "商品仕様",
+        "カート状態", "販売元",
+        "商品仕様1", "商品仕様2", "商品仕様3", "商品仕様4", "商品仕様5", "商品仕様6", "商品仕様7",
         "画像1", "画像2", "画像3", "画像4", "画像5", "画像6", "画像7"
     ]
 
