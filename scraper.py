@@ -137,7 +137,7 @@ def parse_product(asin, html):
     if has_cart:
         row["カート状態"] = "カートあり"
 
-    # 4. 販売元（結合カートあり狀態與 Buy Box 結構判定）
+# 4. 販売元（精準擷取「販売元」後方賣家名稱，過濾出荷元與重複文字）
     buybox = (
         soup.select_one("#desktop_qualifiedBuyBox") or
         soup.select_one("#qualifiedBuybox") or
@@ -145,39 +145,45 @@ def parse_product(asin, html):
         soup.select_one("#rightCol")
     )
     if buybox:
-        # 檢查新版表格型 Buy Box (offer-display-feature-text 或 tabular-buybox)
-        for tr in buybox.select(".tabular-buybox-container tr, #tabular-buybox tr, tr"):
-            row_txt = tr.get_text(" ", strip=True)
-            if "販売元" in row_txt or "Sold by" in row_txt:
-                val_el = tr.select_one(".tabular-buybox-text") or (tr.select("td")[-1] if tr.select("td") else None)
-                if val_el:
-                    seller_name = re.sub(r"\s+", " ", val_el.get_text(strip=True))
-                    if seller_name and "販売元" not in seller_name:
-                        row["販売元"] = seller_name
+        # 方法 A：新版 div 結構 (offer-display-feature-label / offer-display-feature-text)
+        for feature in buybox.select(".offer-display-feature-label"):
+            lbl_txt = feature.get_text(strip=True)
+            if "販売元" in lbl_txt:
+                parent = feature.find_parent()
+                if parent:
+                    val_el = parent.select_one(".offer-display-feature-text")
+                    if val_el:
+                        row["販売元"] = re.sub(r"\s+", " ", val_el.get_text(strip=True))
                         break
 
-        # 檢查新版 div 結構 (offer-display-feature-label / offer-display-feature-text)
+        # 方法 B：新版表格型 Buy Box (tabular-buybox)
         if not row["販売元"]:
-            labels = buybox.select(".offer-display-feature-label")
-            texts = buybox.select(".offer-display-feature-text")
-            for lbl, txt in zip(labels, texts):
-                if "販売元" in lbl.get_text(strip=True):
-                    row["販売元"] = re.sub(r"\s+", " ", txt.get_text(strip=True))
-                    break
+            for tr in buybox.select(".tabular-buybox-container tr, #tabular-buybox tr, tr"):
+                row_txt = tr.get_text(" ", strip=True)
+                if "販売元" in row_txt and "出荷元" not in row_txt:
+                    val_el = tr.select_one(".tabular-buybox-text") or (tr.select("td")[-1] if tr.select("td") else None)
+                    if val_el:
+                        seller_name = re.sub(r"\s+", " ", val_el.get_text(strip=True))
+                        if seller_name and "販売元" not in seller_name:
+                            row["販売元"] = seller_name
+                            break
 
-        # 檢查傳統連結或文字
+        # 方法 C：傳統連結或文字
         if not row["販売元"]:
             seller_el = buybox.select_one("#sellerProfileTriggerId") or buybox.select_one("#merchant-info")
             if seller_el:
                 seller_txt = re.sub(r"\s+", " ", seller_el.get_text(" ", strip=True))
-                m_seller = re.search(r"販売元[:：]?\s*([^\s、。]+)", seller_txt)
+                m_seller = re.search(r"販売元[:：]?\s*([^\s、。/]+)", seller_txt)
                 row["販売元"] = m_seller.group(1) if m_seller else seller_txt
 
-    # 統一 Amazon.co.jp 名稱格式
-    if row["販売元"] in ["Amazon", "Amazon.co.jp.", "アマゾンジャパン合同会社"]:
-        row["販売元"] = "Amazon.co.jp"
+    # 最後防線：清理任何殘留的「出荷元 / 販売元」前綴與重複字樣
+    if row["販売元"]:
+        if "販売元" in row["販売元"]:
+            row["販売元"] = row["販売元"].split("販売元")[-1].strip(" ：:/ ")
+        if "Amazon.co.jp" in row["販売元"]:
+            row["販売元"] = "Amazon.co.jp"
 
-    # 若確認「カートあり」且沒有抓到任何第三方賣家，則判定為 Amazon.co.jp 自營
+    # 若確認「カートあり」且沒有抓到任何第三方賣家，判定為 Amazon.co.jp
     if row["カート状態"] == "カートあり" and not row["販売元"]:
         row["販売元"] = "Amazon.co.jp"
 
