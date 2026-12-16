@@ -34,4 +34,5 @@ jobs:
           git config --local user.name "github-actions[bot]"
           git add data/
           git commit -m "Update daily Amazon JP data" || exit 0
+          git pull --rebase
           git push
